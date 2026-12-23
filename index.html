@@ -1,58 +1,60 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Traveling Salesman Lab — Convex Hull Insertion</title>
+<title>Traveling Salesman Lab</title>
 <link rel="stylesheet" href="assets/css/style.css"></head><body>
-<header><div><h1>Traveling Salesman Lab</h1><div class="sub">Browser-based · dependency-free · GitHub Pages ready</div></div><div class="sub">Vacuum-sealing film · earlier metrics · exact optimum</div></header>
-<main><aside>
-<section>
-<label for="points">Points</label>
-<div class="points-row"><input id="pointsRange" type="range" min="3" max="200" value="12" aria-label="Points slider"><input id="points" type="number" min="3" max="20" step="1" value="12" inputmode="numeric"></div>
-<div class="estimate" id="estimate" aria-live="polite"></div>
-<div class="estimate hint" id="runHint" hidden>Larger than the auto-run size. Press <b>Generate &amp; Solve</b> to run.</div>
-<div class="label-row"><label id="metricsLabel">Metrics</label><span class="links"><button type="button" class="link" id="selectAll">All</button><button type="button" class="link" id="selectNone">None</button></span></div>
-<div class="metric-list" id="metricList" role="group" aria-labelledby="metricsLabel"></div>
-<label for="display">Display</label>
-<select id="display"><option value="all">All Selected</option><option value="best">Best Selected</option><option value="one">One Selected</option></select>
-<select id="displayOne" aria-label="Metric to display" hidden></select>
-<div class="desc">Algorithm: convex hull → globally shortest current metric → insert the selected inner point(s). Equal connections to the same edge are ordered by angle. Every selected metric runs independently on the same points.</div>
-<label for="seed">Seed</label><input id="seed" type="number" value="1">
-<div class="grid2"><button class="primary" id="run">Generate &amp; Solve</button><button id="random">Random Seed</button></div>
-<div class="warning" id="warning" hidden><p id="warningText"></p><div class="grid2"><button class="primary" id="runAnyway">Run anyway</button><button id="cancelWarning">Cancel</button></div></div>
-</section>
-<section><label for="speed">Playback speed</label><input id="speed" type="range" min="1" max="100" value="45"><div class="grid2"><button id="playPause">Play</button><button id="step">Step</button></div><div class="grid2"><button id="reset">Reset Animation</button><button id="skip">Skip to End</button></div></section>
-<section class="cards">
-<div class="card"><small>Exact route</small><b id="exactLength">—</b></div><div class="card"><small>Exact runtime</small><b id="exactTime">—</b></div>
-<div class="card"><small>Points</small><b id="pointCount">—</b></div><div class="card"><small>Hull points</small><b id="hullCount">—</b></div>
-</section>
-<section><label>Ranking</label><table class="ranking" id="ranking"><tbody></tbody></table></section>
-<section><label>Event log</label><div class="log" id="log"></div></section>
-<section class="note">Every run is compared against the exact optimum from Held–Karp. Its cost grows exponentially, so the point limit is the largest size it can solve in about 10 s on this device, measured at startup (typically 20–22 points). No external libraries, imports, servers, or build step are required.</section>
-</aside>
-<div class="stage">
-<div class="progress" id="progress" role="status" aria-live="polite" hidden>
-<div class="progress-head"><b>Computing…</b><button type="button" id="cancelRun">Cancel</button></div>
-<div class="progress-sub" id="progressSub"></div>
-<div class="bar"><span id="progressBar"></span></div>
-<ul id="progressList"></ul>
+<header class="top">
+  <h1>Traveling Salesman Lab</h1>
+  <p class="headline" id="headline" aria-live="polite">Solving…</p>
+</header>
+<div class="controls">
+  <div class="group">
+    <label for="points">Points</label>
+    <input id="pointsRange" type="range" min="3" max="22" value="12" aria-label="Number of points">
+    <input id="points" class="num" type="number" min="3" max="22" step="1" value="12" inputmode="numeric">
+    <span class="muted" id="maxNote">max 22</span>
+  </div>
+  <div class="group">
+    <label for="seed">Seed</label>
+    <input id="seed" class="num seed" type="number" value="1" inputmode="numeric">
+    <button id="random" type="button">Random</button>
+  </div>
+  <div class="group">
+    <button id="run" type="button" class="primary">Generate</button>
+    <button id="batch" type="button" aria-pressed="false">Run 100 seeds</button>
+  </div>
+  <div class="group">
+    <button id="playPause" type="button">Play</button>
+    <button id="skip" type="button">Skip to end</button>
+  </div>
 </div>
-<div class="legend" aria-label="Legend">
-<span><svg viewBox="0 0 12 12"><circle cx="6" cy="6" r="3" fill="#e8edf5"/></svg>Point</span>
-<span><svg viewBox="0 0 12 12"><circle cx="6" cy="6" r="4.5" fill="#ff8a3d" stroke="#0c1016" stroke-width="1.2"/></svg>Point being inserted</span>
-<span><svg viewBox="0 0 12 12"><path d="M6 2 10 6 6 10 2 6Z" fill="none" stroke="#f6c453" stroke-width="1.5"/></svg>Hull edge midpoint (Midpoint and Trig-Adjusted only)</span>
-<span><svg viewBox="0 0 16 12"><path d="M2 10Q8 0 14 10" fill="none" stroke="#b18cff" stroke-width="1.6"/></svg>Vacuum contact arc</span>
-<span><svg viewBox="0 0 16 12"><path d="M1 6H15" stroke="#596678" stroke-width="2"/></svg>Convex hull</span>
-<span><svg viewBox="0 0 16 12"><path d="M1 6H15" stroke="#4f86ff" stroke-width="2.5"/></svg>Heuristic tour</span>
-<span><svg viewBox="0 0 16 12"><path d="M1 6H15" stroke="#58c7a5" stroke-width="2.5"/></svg>Optimal tour</span>
-</div>
-<div class="results" id="results"></div>
-<div class="empty" id="empty" hidden>Select at least one metric to run.</div>
-</div></main>
+<main class="layout">
+  <div class="stage">
+    <div class="canvas-box">
+      <canvas id="tour" aria-label="Tours drawn over the same points"></canvas>
+      <div class="status" id="status" role="status" hidden><span id="statusText"></span><span class="bar"><span id="statusBar"></span></span></div>
+    </div>
+    <div class="key" aria-label="Line key">
+      <span><svg viewBox="0 0 28 8" aria-hidden="true"><path d="M1 4H27" stroke="#f5a524" stroke-width="3" stroke-linecap="round"/></svg>proposed</span>
+      <span><svg viewBox="0 0 28 8" aria-hidden="true"><path d="M1 4H27" stroke="#2e78ff" stroke-width="3" stroke-linecap="round"/></svg>benchmark</span>
+      <span><svg viewBox="0 0 28 8" aria-hidden="true"><path d="M1 4H27" stroke="#e6eaf0" stroke-width="2.4" stroke-dasharray="6 5"/></svg>optimal</span>
+    </div>
+  </div>
+  <section class="board-wrap" id="boardWrap" aria-label="Scoreboard">
+    <div class="board-tools" role="group" aria-label="Show tours"><span>Show</span><button type="button" class="link" id="showAll">All</button><button type="button" class="link" id="showNone">None</button><button type="button" class="link" id="showDefaults">Defaults</button></div>
+    <div class="board-head"><span>Algorithm</span><span id="h1">Off optimal</span><span id="h2">Speed vs exact</span><span id="h3"></span></div>
+  </section>
+</main>
 <script src="assets/js/geometry.js"></script>
 <script src="assets/js/generator.js"></script>
 <script src="assets/js/metrics.js"></script>
 <script src="assets/js/vacuum.js"></script>
 <script src="assets/js/solver.js"></script>
 <script src="assets/js/exact.js"></script>
+<script src="assets/js/twoopt.js"></script>
+<script src="assets/js/savings.js"></script>
+<script src="assets/js/format.js"></script>
+<script src="assets/js/palette.js"></script>
 <script src="assets/js/scheduler.js"></script>
 <script src="assets/js/renderer.js"></script>
-<script src="assets/js/ui.js"></script></body></html>
+<script src="assets/js/ui.js"></script>
+</body></html>

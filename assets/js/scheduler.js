@@ -87,3 +87,19 @@ function calibrate(targetMs){
   PerfModel.hkOpMs=Math.max(heldKarp(hp).runtimeMs,0.05)/heldKarpOps(hn);
   while(HELD_KARP_LIMIT>3&&heldKarpCostMs(HELD_KARP_LIMIT)>targetMs)HELD_KARP_LIMIT--;
 }
+
+// Steady-state runtime: repeats run() until at least minMs has elapsed and
+// divides by the number of repeats, so fast heuristics are never reported as
+// 0 ms. One untimed warm-up run keeps JIT compilation out, and the best of
+// `windows` such measurements keeps a garbage-collection pause out.
+function steadyMs(run,minMs=5,windows=3){
+  run();
+  let best=Infinity;
+  for(let w=0;w<windows;w++){
+    let reps=0;const t0=performance.now();let el;
+    do{run();reps++;el=performance.now()-t0}while(el<minMs);
+    best=Math.min(best,el/reps);
+  }
+  return best;
+}
+function drain(it){let r;while(!(r=it.next()).done);return r.value}

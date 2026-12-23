@@ -1,373 +1,346 @@
 const $=id=>document.getElementById(id);
-const EXACT="exact";
-const TARGET_MS=10000;        // warn before runs expected to take longer than this
-const AUTO_RUN_MS=3000;       // changing a control re-runs automatically only below this
-const PROGRESS_DELAY_MS=1000; // computations faster than this show no progress UI
-const ANIMATE_MAX_POINTS=30;  // above this, results open on the final tour (Play still animates)
+const TARGET_MS=10000;       // point limit: the full run (all methods + exact) fits in about this
+const PROGRESS_DELAY_MS=400; // runs faster than this show no progress indicator
+const STEP_MS=320;           // replay speed, per insertion
+const BATCH_SIZE=100;
 
-const selected=new Set(METRIC_ORDER.filter(id=>!metrics[id].defaultOff));
-const panels={};
-// Results for the current points (n + seed) are cached per metric, so toggling a
-// metric back on, or adding one, never recomputes the others or Held–Karp.
-let cache={key:null,results:{},exact:undefined};
-let state=null,runId=0,playback=0,playing=false,timer=null,progressTimer=null;
+// Line colours come from palette.js (R17): shades of one warm hue for the proposed
+// methods, greys for the benchmarks, a light dashed optimum. Draw order = this
+// order (proposed on top).
+const GROUPS=[{tag:"Exact",title:"Exact optimum"},{tag:"Proposed",title:"Proposed methods"},{tag:"Benchmark",title:"Independent benchmarks"}];
+const ALGOS=[
+  {id:"exact",   name:"Held–Karp",          tag:"Exact",     dashed:true,complexity:"O(n²·2ⁿ)"},
+  {id:"cheapest",name:"Cheapest Insertion", tag:"Benchmark", complexity:"O(n³)"},
+  {id:"twoopt",  name:"2-opt",              tag:"Benchmark", complexity:"O(n²)/pass"},
+  {id:"savings", name:"Savings",            tag:"Benchmark", complexity:"O(n² log n)"},
+  {id:"segment", name:"Segment Distance",   tag:"Proposed",      complexity:"O(n³)"},
+  {id:"midpoint",name:"Midpoint Distance",  tag:"Proposed",      complexity:"O(n³)"},
+  {id:"trig",    name:"Trig-Adjusted",      tag:"Proposed",      complexity:"O(n³)"},
+  {id:"vacuum",  name:"Vacuum",             tag:"Proposed",      complexity:"O(n³)"},
+].map(a=>({...a,color:PALETTE[a.id]}));
+const BY_ID=Object.fromEntries(ALGOS.map(a=>[a.id,a]));
+const HEURISTICS=ALGOS.filter(a=>a.id!=="exact");
+// Drawn set (R14/R15): the auto picks (Exact, best Benchmark, best Proposed) plus rows the
+// user ticked, minus rows the user unticked. User choices persist across runs.
+let picks={benchmark:null,proposed:null};
+let userOn=new Set(),userOff=new Set();
+function autoPicked(id){return id==="exact"||id===picks.benchmark||id===picks.proposed}
+function shown(id){return isShown(id,new Set(ALGOS.map(a=>a.id).filter(autoPicked)),userOn,userOff)}
+// All / None / Defaults (R19): set the same user choices the row checkboxes set.
+function bulk(action){({userOn,userOff}=bulkChoice(action,ALGOS.map(a=>a.id)));render()}
 
-function fmt(x){return Number.isFinite(x)?x.toFixed(3):"—"}
-function pct(x){return Number.isFinite(x)?(100*x).toFixed(2)+"%":"—"}
-function ms(x){return Number.isFinite(x)?fmt(x)+" ms":"—"}
-function secs(x){return x<1000?"under 1 s":"about "+(x/1000).toFixed(x<10000?1:0)+" s"}
-function log(s){const el=$("log");el.insertAdjacentHTML("beforeend",s+"<br>");el.scrollTop=el.scrollHeight}
-function stop(){playing=false;clearTimeout(timer);timer=null;$("playPause").textContent="Play"}
-function readN(){const n=Math.floor(+$("points").value);return Number.isFinite(n)?Math.max(3,Math.min(n,currentLimit())):3}
-function currentLimit(){return pointLimit(selectedIds(),TARGET_MS)}
+function runner(id,points){
+  if(id==="exact")return heldKarpSteps(points);
+  if(id==="twoopt")return twoOptSteps(points);
+  if(id==="savings")return savingsSteps(points);
+  return solveSteps(points,metrics[id]);
+}
+
+let mode="single";           // "single": one instance; "batch": 100 seeds
+let state=null,batch=null,runId=0,playback=0,playing=false,timer=null,progressTimer=null;
+let hoverId=null,focusId=null,pinId=null;
+const rows={};
+
+function limit(){return pointLimit(METRIC_ORDER,TARGET_MS)}
+function readN(){const n=Math.floor(+$("points").value);return Number.isFinite(n)?Math.max(3,Math.min(n,limit())):3}
 function readSeed(){return(+$("seed").value||1)>>>0}
-function selectedIds(){return METRIC_ORDER.filter(id=>selected.has(id))}
+function highlighted(){return hoverId??focusId??pinId}
 
-// ---- Controls -----------------------------------------------------------------
+// ---- Scoreboard ------------------------------------------------------------------
 
-function buildMetricList(){
-  for(const id of METRIC_ORDER){
-    const m=metrics[id],row=document.createElement("div");
-    row.className="metric-row";
-    row.innerHTML=`<label class="check"><input type="checkbox" checked><span></span></label>
-      <button type="button" class="info" aria-expanded="false" aria-controls="more-${id}">Formula</button>
-      <div class="more" id="more-${id}" hidden><div class="formula"></div><div class="desc"></div></div>`;
-    row.querySelector("span").textContent=m.name;
-    row.querySelector(".formula").textContent=m.formula;
-    row.querySelector(".desc").textContent=m.description;
-    const box=row.querySelector("input"),info=row.querySelector(".info"),more=row.querySelector(".more");
-    box.checked=selected.has(id);
-    box.dataset.id=id;
-    box.onchange=()=>{box.checked?selected.add(id):selected.delete(id);onSelectionChange()};
-    info.onclick=()=>{const open=more.hidden;more.hidden=!open;info.setAttribute("aria-expanded",open)};
-    $("metricList").append(row);
+function groupList(tag){return document.querySelector(`.board[data-group="${tag}"]`)}
+function boardOrder(){return GROUPS.flatMap(g=>[...groupList(g.tag).children].map(li=>li.dataset.id))}
+
+function buildBoard(){
+  for(const g of GROUPS){
+    const h=document.createElement("h2");h.className="group-title";h.textContent=g.title;
+    const ol=document.createElement("ol");ol.className="board";ol.dataset.group=g.tag;
+    $("boardWrap").append(h,ol);
+  }
+  for(const a of ALGOS){
+    const li=document.createElement("li");
+    li.className="row";li.tabIndex=0;li.dataset.id=a.id;
+    li.innerHTML=`<label class="toggle"><input type="checkbox" checked></label>
+      <div class="who"><span class="nm"><span class="sample"></span><span class="nmt"></span></span><span class="meta"><span class="cx"></span><span class="pick"></span></span></div>
+      <span class="v v1">—</span><span class="v v2">—</span><span class="v v3"></span>`;
+    li.querySelector(".nmt").textContent=a.name;
+    const smp=li.querySelector(".sample");smp.style.setProperty("--c",a.color);if(a.dashed)smp.classList.add("dashed");
+    li.querySelector(".cx").textContent=a.complexity;
+    const box=li.querySelector("input");box.setAttribute("aria-label","Show "+a.name);
+    box.onchange=()=>{
+      if(box.checked){userOn.add(a.id);userOff.delete(a.id)}else{userOff.add(a.id);userOn.delete(a.id)}
+      render();
+    };
+    // A mouse click on the checkbox must not leave the row highlighted (R16).
+    li.querySelector(".toggle").onpointerup=e=>{if(e.pointerType==="mouse")setTimeout(()=>box.blur())};
+    li.onpointerenter=e=>{if(e.pointerType==="mouse"){hoverId=a.id;draw()}};
+    li.onpointerleave=e=>{if(e.pointerType==="mouse"){hoverId=null;draw()}};
+    li.onpointerup=e=>{if(e.pointerType!=="mouse"&&!e.target.closest(".toggle")){pinId=pinId===a.id?null:a.id;draw()}};
+    // Only keyboard focus highlights; focus from a mouse click does not (R16).
+    li.addEventListener("focusin",e=>{if(e.target.matches(":focus-visible")){focusId=a.id;draw()}});
+    li.addEventListener("focusout",e=>{if(!li.contains(e.relatedTarget)){focusId=null;draw()}});
+    li.onkeydown=e=>{if((e.key==="Enter"||e.key===" ")&&e.target===li){e.preventDefault();box.click()}};
+    groupList(a.tag).append(li);
+    rows[a.id]={li,box,v1:li.querySelector(".v1"),v2:li.querySelector(".v2"),v3:li.querySelector(".v3")};
   }
 }
-function setAllMetrics(on){
-  for(const box of $("metricList").querySelectorAll("input")){box.checked=on;on?selected.add(box.dataset.id):selected.delete(box.dataset.id)}
-  onSelectionChange();
-}
-function onSelectionChange(){updateEstimate();calculate({auto:true})}
 
-function syncPoints(n){$("points").value=n;$("pointsRange").value=Math.min(n,+$("pointsRange").max)}
-
-// Everything needed to decide whether (and how expensively) to run.
-function plan(){
-  const n=readN(),seed=readSeed(),points=generatePoints(n,seed),hull=convexHull(points);
-  const key=`${n}:${seed}`,reuse=cache.key===key,ids=selectedIds();
-  const todo=ids.filter(id=>!(reuse&&cache.results[id]));
-  const needExact=n<=HELD_KARP_LIMIT&&!(reuse&&cache.exact);
-  return{n,seed,points,hull,key,ids,todo,needExact,ms:estimateMs(n,hull.length,todo,needExact)};
+// Recompute the auto picks from the scoreboard as it is now ordered.
+function updatePicks(value){
+  const order=boardOrder().filter(id=>id!=="exact");
+  picks=defaultPicks(order.map(id=>({id,tag:BY_ID[id].tag,value:value(id)})));
 }
 
-function updateEstimate(){
-  const p=plan(),ids=p.ids,el=$("estimate");
-  const limit=currentLimit(),typed=Math.floor(+$("points").value);
-  $("pointsRange").max=limit;$("points").max=limit;
-  $("pointsRange").value=Math.min(p.n,limit);
-  if(!ids.length){el.textContent="Select at least one metric.";return}
-  const full=estimateMs(p.n,p.hull.length,ids,true);
-  el.innerHTML=`Estimated time: <b>${secs(full)}</b>, including the exact optimum.<br>`+
-    `Limit: <b>${limit}</b> points, so every result has an exact baseline. `+limitReason(limit)+
-    (typed>limit?`<br><span class="warn">${typed} is above the limit; using ${limit}.</span>`:"");
+// Sort rows within their own section; moves only when the order changed.
+function reorder(ids){
+  if(boardOrder().join()===GROUPS.flatMap(g=>ids.filter(id=>BY_ID[id].tag===g.tag)).join())return;
+  const active=document.activeElement;
+  for(const id of ids)groupList(BY_ID[id].tag).append(rows[id].li);
+  if(active&&$("boardWrap").contains(active)&&document.activeElement!==active)active.focus();
 }
 
-// Says which constraint sets the limit: Held–Karp's memory or the time target.
-function limitReason(limit){
-  let byTime=3;while(byTime<40&&heldKarpCostMs(byTime+1)<=TARGET_MS)byTime++;
-  if(limit>=HK_MEMORY_LIMIT&&byTime>HK_MEMORY_LIMIT)
-    return `Held–Karp's memory is the constraint on this device (${limit} points needs about ${Math.round(heldKarpBytes(limit)/1e6)} MB); time alone would allow about ${byTime}.`;
-  return `That is the most the exact solver and the selected metrics can finish in about ${TARGET_MS/1000} s on this device.`;
+function renderBoard(){
+  $("boardWrap").classList.toggle("batch",mode==="batch");
+  const heads=mode==="batch"?["Average off","Worst off","Wins"]:["Off optimal","Speed vs exact",""];
+  ["h1","h2","h3"].forEach((h,i)=>$(h).textContent=heads[i]);
+  for(const a of ALGOS){
+    const r=rows[a.id];
+    r.li.classList.toggle("off",!shown(a.id));
+    r.box.checked=shown(a.id);
+    r.li.querySelector(".pick").textContent=a.id===picks.proposed?"best proposed":a.id===picks.benchmark?"best benchmark":"";
+  }
+  if(mode==="batch")return renderBatchBoard();
+  const ex=state?.exact,res=state?.results||{};
+  for(const a of ALGOS){
+    const r=rows[a.id],x=res[a.id];r.v3.textContent="";
+    if(a.id==="exact"){
+      r.v1.textContent=ex?"length "+ex.length.toFixed(3):"…";
+      r.v2.textContent=ex?formatMs(ex.ms):"…";
+      continue;
+    }
+    if(!x||!ex){r.v1.textContent=x||!state?.computing?"—":"…";r.v2.textContent=r.v1.textContent;continue}
+    r.v1.textContent=formatGap(x.gap);
+    r.v2.textContent=formatSpeedup(ex.ms/x.ms);
+  }
+  const order=ALGOS.map((a,i)=>({id:a.id,i,len:a.id==="exact"?-Infinity:res[a.id]?res[a.id].length:Infinity,prop:a.tag==="Proposed"?0:1}))
+    .sort((p,q)=>(Math.abs(p.len-q.len)>1e-9?p.len-q.len:0)||p.prop-q.prop||p.i-q.i);
+  reorder(order.map(o=>o.id));
 }
 
-function showWarning(p){
-  const extra=p.n>HELD_KARP_LIMIT?` Held–Karp will be skipped (exact-solver limit is ${HELD_KARP_LIMIT} points).`:"";
-  $("warningText").textContent=`This run is estimated to take ${secs(p.ms)} for ${p.ids.length} metric${p.ids.length>1?"s":""} on ${p.n.toLocaleString()} points, above the ${TARGET_MS/1000} s target.${extra} The page stays responsive and you can cancel it.`;
-  $("warning").hidden=false;
+function renderBatchBoard(){
+  const agg=batch.agg||{};
+  for(const a of ALGOS){
+    const r=rows[a.id],s=agg[a.id];r.v1.classList.remove("best");
+    if(a.id==="exact"){r.v1.textContent=`${batch.done} of ${batch.total}`;r.v2.textContent="instances";r.v3.textContent="";continue}
+    if(!s){r.v1.textContent=r.v2.textContent=r.v3.textContent="—";continue}
+    r.v1.textContent=formatPct(s.avg);r.v2.textContent=formatPct(s.worst);r.v3.textContent=String(s.wins);
+  }
+  const order=ALGOS.map((a,i)=>({id:a.id,i,v:a.id==="exact"?-Infinity:agg[a.id]?agg[a.id].avg:Infinity,prop:a.tag==="Proposed"?0:1}))
+    .sort((p,q)=>(Math.abs(p.v-q.v)>1e-12?p.v-q.v:0)||p.prop-q.prop||p.i-q.i);
+  reorder(order.map(o=>o.id));
 }
-function hideWarning(){$("warning").hidden=true}
 
-// ---- Running ------------------------------------------------------------------
+// ---- Headline ----------------------------------------------------------------------
 
-function calculate({auto=false,confirmed=false}={}){
-  stop();hideWarning();$("runHint").hidden=true;
-  const p=plan();syncPoints(p.n);
-  if(!p.ids.length){cancelRun(false);state=null;render();return}
-  // An auto-run for exactly what is already shown (e.g. a repeated change event) is a no-op.
-  if(auto&&state&&!state.computing&&!state.cancelled&&!state.stale&&state.key===p.key&&state.ids.join()===p.ids.join())return;
-  if(auto&&p.ms>AUTO_RUN_MS){
-    if(state&&state.key!==p.key){state.stale=true;render()}
-    $("runHint").hidden=false;
+function bestOf(tag,value){
+  let best=null;
+  for(const a of HEURISTICS){
+    if(a.tag!==tag)continue;
+    const v=value(a.id);if(v==null)continue;
+    if(!best||v<best.v-1e-12)best={id:a.id,v};
+  }
+  return best;
+}
+
+function renderHeadline(){
+  const el=$("headline");
+  if(mode==="batch"){
+    if(batch.running){el.textContent=`Running ${batch.total} random instances at ${batch.n} points…`;return}
+    const agg=batch.agg,prop=bestOf("Proposed",id=>agg[id]?.avg),bench=bestOf("Benchmark",id=>agg[id]?.avg);
+    if(!prop){el.textContent="";return}
+    el.innerHTML="";
+    el.append(`${batch.done} seeds — best proposed, `,Object.assign(document.createElement("b"),{textContent:BY_ID[prop.id].name}),
+      `: ${formatPct(prop.v)} off on average`+(bench?` vs ${formatPct(bench.v)} for ${BY_ID[bench.id].name} (best benchmark)`:""));
     return;
   }
-  if(!confirmed&&p.ms>TARGET_MS){showWarning(p);return}
-  start(p);
+  if(!state||state.computing||!state.exact){el.textContent="Solving…";return}
+  const res=state.results,prop=bestOf("Proposed",id=>res[id]?.length);
+  if(!prop){el.textContent="";return}
+  const x=res[prop.id];
+  el.innerHTML="";
+  el.append("Best proposed: ",Object.assign(document.createElement("b"),{textContent:BY_ID[prop.id].name}),
+    ` — ${x.gap<1e-9?"optimal tour":formatPct(x.gap)+" off optimal"}, ${formatSpeedup(state.exact.ms/x.ms)} than exact`.replace("same speed than","same speed as"));
 }
 
-function start(p){
-  const my=++runId,{n,seed,points,hull,key,ids}=p;
-  if(cache.key!==key)cache={key,results:{},exact:undefined};
-  if(n>HELD_KARP_LIMIT)cache.exact=null;
-  state={key,n,seed,points,hull,ids,runs:{},exact:null,computing:true,cancelled:false,stale:false,tasks:[]};
-  playback=0;rebuildRuns();
+// ---- Canvas --------------------------------------------------------------------
 
-  const tasks=p.todo.map(id=>({id,label:metrics[id].name,weight:metricCostMs(id,n,hull.length),status:"queued",start:()=>solveSteps(points,metrics[id])}));
-  if(p.needExact)tasks.push({id:EXACT,label:"Held–Karp",weight:heldKarpCostMs(n),status:"queued",start:()=>heldKarpSteps(points)});
-  state.tasks=tasks;
-  buildProgress(p,tasks);
+const renderer=new Renderer($("tour"));
 
-  $("log").innerHTML="";
-  log(`seed=${seed}, points=${n}, hull=${hull.length}`);
-  log(`metrics: ${ids.map(id=>metrics[id].name).join(", ")}`);
-  const reused=ids.length-p.todo.length;
-  if(reused)log(`reused ${reused} result${reused>1?"s":""} for the same points`);
-  render();
-
-  clearTimeout(progressTimer);
-  progressTimer=setTimeout(()=>{if(my===runId&&state.computing)$("progress").hidden=false},PROGRESS_DELAY_MS);
-  const t0=performance.now();
-  runTasks(tasks,{
-    isCancelled:()=>my!==runId,
-    onUpdate:task=>{
-      if(my!==runId)return;
-      if(task.status==="running"&&!task.announced){task.announced=true;render()}
-      if(task.status==="done"){
-        const r={...task.result,runtimeMs:task.activeMs};
-        if(task.id===EXACT)cache.exact=task.result?r:null;else cache.results[task.id]=r;
-        rebuildRuns();render();
-      }
-      updateProgress();
-    }
-  }).then(done=>{
-    if(!done||my!==runId)return;
-    clearTimeout(progressTimer);$("progress").hidden=true;
-    state.computing=false;rebuildRuns();logResults(performance.now()-t0);updateEstimate();
-    if(state.n<=ANIMATE_MAX_POINTS){render();play()}else{playback=maxSteps();render()}
-  }).catch(err=>{
-    console.error(err);if(my!==runId)return;
-    clearTimeout(progressTimer);$("progress").hidden=true;state.computing=false;
-    log(`error: ${err.message}`);render();
-  });
-}
-
-function cancelRun(userInitiated=true){
-  runId++;clearTimeout(progressTimer);$("progress").hidden=true;
-  if(state&&state.computing){state.computing=false;state.cancelled=true;if(userInitiated)log("computation cancelled")}
-  render();
-}
-
-// Derive per-metric comparisons from cached results for the current points.
-function rebuildRuns(){
-  const ex=cache.exact||null;state.exact=ex;state.runs={};
-  for(const id of state.ids){
-    const res=cache.results[id];if(!res)continue;
-    const length=routeLength(res.route,state.points),el=ex?ex.length:null;
-    state.runs[id]={result:res,length,
-      extra:el==null?null:length-el,gap:el==null?null:(length-el)/el,
-      sameRoute:ex?sameTour(res.route,ex.route):null,sameLength:ex?Math.abs(length-el)<1e-8:null};
-  }
-}
-
-function logResults(totalMs){
-  for(const id of rankedIds()){const st=state.runs[id].result.steps,fb=st.filter(s=>s.fallback).length;
-    log(`${metrics[id].name}: ${fmt(state.runs[id].length)}${state.exact?` (gap ${pct(state.runs[id].gap)})`:""}, ${st.length} steps${fb?`, ${fb} fallback`:""}`)}
-  if(state.exact)log(`Held–Karp optimum: ${fmt(state.exact.length)}`);
-  else if(state.n>HELD_KARP_LIMIT)log(`Held–Karp skipped: ${state.n} points exceeds exact-solver limit (${HELD_KARP_LIMIT})`);
-  log(`total wall time ${fmt(totalMs)} ms`);
-}
-
-// ---- Progress (driven by completed work reported by the solvers) ---------------
-
-function buildProgress(p,tasks){
-  $("progressSub").textContent=`Running ${p.ids.length} metric${p.ids.length>1?"s":""} on ${p.n.toLocaleString()} points`;
-  const list=$("progressList");list.innerHTML="";
-  const add=(id,label,st,cls="")=>{const li=document.createElement("li");li.dataset.id=id;li.className=cls;li.innerHTML=`<span></span><span class="st"></span>`;li.firstChild.textContent=label;li.lastChild.textContent=st;list.append(li)};
-  for(const id of p.ids)add(id,metrics[id].name,tasks.some(t=>t.id===id)?"…":"✓ reused",tasks.some(t=>t.id===id)?"":"done");
-  if(p.n>HELD_KARP_LIMIT)add(EXACT,"Held–Karp","— skipped","exact");
-  else add(EXACT,"Held–Karp",p.needExact?"…":"✓ reused",p.needExact?"exact":"exact done");
-  updateProgress();
-}
-function updateProgress(){
-  if(!state)return;
-  let total=0,done=0;
-  for(const t of state.tasks){
-    const frac=t.status==="done"?1:t.status==="running"&&t.progress?t.progress.done/Math.max(1,t.progress.total):0;
-    total+=t.weight;done+=t.weight*frac;
-    const li=$("progressList").querySelector(`li[data-id="${t.id}"]`);if(!li)continue;
-    li.classList.toggle("running",t.status==="running");li.classList.toggle("done",t.status==="done");
-    li.lastChild.textContent=t.status==="done"?"✓":t.status==="running"?Math.floor(100*frac)+"%":"…";
-  }
-  $("progressBar").style.width=(total?100*done/total:0)+"%";
-}
-
-// ---- Display ------------------------------------------------------------------
-
-function buildPanels(){
-  const stat=(label,k)=>`<div><dt>${label}</dt><dd data-k="${k}">—</dd></div>`;
-  for(const id of [...METRIC_ORDER,EXACT]){
-    const exact=id===EXACT,el=document.createElement("article");
-    el.className="panel"+(exact?" exact":"");
-    el.innerHTML=`<header class="panel-head"><h2><span></span><span class="badge" hidden>Best</span></h2>
-      <div class="headline"><span><small>Length</small><b data-k="length">—</b></span><span><small>${exact?"Result":"Gap"}</small><b data-k="${exact?"result":"gap"}">—</b></span></div></header>
-      <div class="canvas-wrap"><canvas></canvas><div class="status">Ready</div></div>
-      <dl class="stats">${exact?stat("Runtime","runtime")+stat("Points","n")+stat("Solver limit","limit")
-        :stat("Extra length","extra")+stat("Runtime","runtime")+stat("Runtime vs exact","ratio")+stat("Insertion steps","steps")+stat("Same tour?","sameRoute")+stat("Same length?","sameLength")}</dl>`;
-    el.querySelector("h2 span").textContent=exact?"Held–Karp (exact)":metrics[id].name;
-    $("results").append(el);
-    panels[id]={el,renderer:new Renderer(el.querySelector("canvas")),status:el.querySelector(".status"),badge:el.querySelector(".badge"),
-      set(k,v){const d=el.querySelector(`[data-k="${k}"]`);if(d)d.textContent=v}};
-  }
-}
-
-function rankedIds(){
-  if(!state)return[];
-  return state.ids.filter(id=>state.runs[id]).sort((a,b)=>state.runs[a].length-state.runs[b].length);
-}
-function bestIds(){
-  if(!state||state.computing)return[];
-  const ids=state.ids.filter(id=>selected.has(id)&&state.runs[id]);if(!ids.length)return[];
-  const min=Math.min(...ids.map(id=>state.runs[id].length));
-  return ids.filter(id=>state.runs[id].length-min<=1e-9);
-}
-function visibleIds(){
-  const ids=selectedIds(),mode=$("display").value;
-  if(mode==="one"){const v=$("displayOne").value;return ids.includes(v)?[v]:ids.slice(0,1)}
-  if(mode==="best"){const b=bestIds();return b.length?b:ids}
-  return ids;
-}
-function updateDisplayOne(){
-  const sel=$("displayOne"),ids=selectedIds(),cur=sel.value;
-  sel.hidden=$("display").value!=="one";
-  if([...sel.options].map(o=>o.value).join()!==ids.join()){
-    sel.innerHTML="";for(const id of ids)sel.add(new Option(metrics[id].name,id));
-    if(ids.includes(cur))sel.value=cur;
-  }
-}
-function maxSteps(){return state?Math.max(0,...Object.values(state.runs).map(r=>r.result.steps.length)):0}
-
-function render(){
-  updateDisplayOne();
-  const any=selected.size>0,vis=new Set(visibleIds()),best=new Set(selectedIds().length>1?bestIds():[]);
-  $("empty").hidden=any;
-  for(const id of METRIC_ORDER){
-    const p=panels[id],show=any&&vis.has(id);
-    p.el.hidden=!show;
-    p.el.classList.toggle("best",best.has(id));p.badge.hidden=!best.has(id);
-    p.el.classList.toggle("stale",!!state?.stale);
-    if(show)renderMetric(id);
-  }
-  panels[EXACT].el.hidden=!any;panels[EXACT].el.classList.toggle("stale",!!state?.stale);
-  if(any)renderExact();
-  renderSidebar();
-}
-
-function pendingText(id){
-  if(state.cancelled)return"Cancelled — press Generate & Solve";
-  const t=state.tasks.find(t=>t.id===id);
-  if(t&&t.status==="running")return"Computing…";
-  return state.computing?"Waiting…":"Not computed";
-}
-
-// Tour after the first `count` insertions. Each step inserts its point just before
-// `to`, which also keeps same-edge groups in their inserted order.
+// Tour after the first `count` insertions (each step inserts its point before `to`).
 function partialRoute(hull,steps,count){
   const r=hull.slice();
   for(let i=0;i<count;i++){const s=steps[i],j=r.indexOf(s.to);r.splice(j<0?r.length:j,0,s.point)}
   return r;
 }
-
-function renderMetric(id){
-  const p=panels[id];
-  const blank=()=>{for(const k of["length","gap","extra","runtime","ratio","steps","sameRoute","sameLength"])p.set(k,"—")};
-  if(!state){p.renderer.draw([],[],[]);blank();p.status.textContent="Ready";return}
-  const run=state.runs[id];
-  const mids=!!metrics[id].usesMidpoint;
-  if(!run){p.renderer.draw(state.points,state.hull,[],null,"your",mids);blank();p.status.textContent=pendingText(id);return}
-  const steps=run.result.steps,len=steps.length,k=Math.min(playback,len);
-  const done=playback>=len,step=!done&&k>0?steps[k-1]:null,route=done?run.result.route:partialRoute(state.hull,steps,k-1);
-  p.renderer.draw(state.points,state.hull,route,step,"your",mids);
-  const ex=state.exact,skipped=state.n>HELD_KARP_LIMIT;
-  p.set("length",fmt(run.length));
-  p.set("gap",ex?pct(run.gap):skipped?"n/a":"…");
-  p.set("extra",ex?fmt(run.extra):"—");
-  p.set("runtime",ms(run.result.runtimeMs));
-  p.set("ratio",ex&&ex.runtimeMs>0?fmt(run.result.runtimeMs/ex.runtimeMs)+"×":"—");
-  p.set("steps",len);
-  p.set("sameRoute",ex?(run.sameRoute?"Yes":"No"):"—");
-  p.set("sameLength",ex?(run.sameLength?"Yes":"No"):"—");
-  p.status.textContent=done?`Final tour · ${len} insertion${len===1?"":"s"}`:`${k}/${len} connections`;
+function maxSteps(){
+  if(!state||state.computing)return 0;
+  return Math.max(0,...ALGOS.filter(a=>shown(a.id)&&state.results[a.id]).map(a=>state.results[a.id].steps.length));
 }
 
-function renderExact(){
-  const p=panels[EXACT];
-  p.set("limit",`${HELD_KARP_LIMIT} points`);
-  if(!state){p.renderer.draw([],[],[],null,"exact",false);p.set("length","—");p.set("result","—");p.set("runtime","—");p.set("n","—");p.status.textContent="Ready";return}
-  p.set("n",state.n.toLocaleString());
-  if(state.n>HELD_KARP_LIMIT||(cache.exact===null&&!state.computing)){
-    p.renderer.draw(state.points,state.hull,[],null,"exact",false);
-    p.set("length","—");p.set("result","Unavailable");p.set("runtime","—");
-    p.status.textContent=state.n>HELD_KARP_LIMIT?`Skipped — ${state.n} points exceeds exact-solver limit (${HELD_KARP_LIMIT})`:"Unavailable — the browser could not allocate enough memory";
-  }else if(state.exact){
-    p.renderer.draw(state.points,state.hull,state.exact.route,null,"exact",false);
-    p.set("length",fmt(state.exact.length));p.set("result","Optimal");p.set("runtime",ms(state.exact.runtimeMs));
-    p.status.textContent=`Optimal length ${state.exact.length.toFixed(3)}`;
-  }else{
-    p.renderer.draw(state.points,state.hull,[],null,"exact",false);
-    p.set("length","—");p.set("result","—");p.set("runtime","—");p.status.textContent=pendingText(EXACT);
+function draw(){
+  for(const a of ALGOS)rows[a.id].li.classList.toggle("hl",highlighted()===a.id);
+  $("boardWrap").classList.toggle("has-hl",!!highlighted());
+  if(!state){renderer.draw([],[]);return}
+  const layers=[];let marker=-1;const hl=highlighted();
+  if(!state.computing){
+    for(const a of ALGOS){
+      if(!shown(a.id)&&a.id!==hl)continue;   // hover previews unchecked rows too (R16)
+      let route=null;
+      if(a.id==="exact"){if(state.exact)route=state.exact.route}
+      else{
+        const x=state.results[a.id];if(!x)continue;
+        const st=x.steps,k=Math.min(playback,st.length);
+        route=k>=st.length?x.route:partialRoute(state.hull,st,k);
+        if(a.id===hl&&k<st.length&&k>0)marker=st[k-1].point;
+      }
+      if(route)layers.push({id:a.id,route,color:a.color,dashed:!!a.dashed});
+    }
   }
+  renderer.draw(state.points,layers,hl,marker);
 }
 
-function renderSidebar(){
-  const ex=state?.exact,skipped=state&&state.n>HELD_KARP_LIMIT;
-  $("exactLength").textContent=ex?fmt(ex.length):skipped?"Skipped":"—";
-  $("exactTime").textContent=ex?ms(ex.runtimeMs):"—";
-  $("pointCount").textContent=state?state.n.toLocaleString():"—";
-  $("hullCount").textContent=state?state.hull.length:"—";
-  const body=$("ranking").tBodies[0];body.innerHTML="";
-  const ids=rankedIds().filter(id=>selected.has(id)),best=new Set(bestIds());
-  if(!ids.length){body.innerHTML=`<tr><td class="muted">No results yet</td></tr>`;return}
-  ids.forEach((id,i)=>{
-    const r=state.runs[id],tr=body.insertRow();if(best.has(id))tr.className="top";
-    tr.insertCell().textContent=i+1;tr.insertCell().textContent=metrics[id].name;
-    tr.insertCell().textContent=fmt(r.length);tr.insertCell().textContent=ex?pct(r.gap):"—";
-  });
+function render(){renderBoard();renderHeadline();draw();renderButtons()}
+
+function renderButtons(){
+  const busy=!!(state?.computing||batch?.running),steps=maxSteps();
+  $("playPause").disabled=$("skip").disabled=mode!=="single"||busy||!steps;
+  $("playPause").textContent=playing?"Pause":playback>=steps&&steps?"Replay":"Play";
+  $("batch").textContent=batch?.running?"Running…":`Run ${BATCH_SIZE} seeds`;
+  $("batch").setAttribute("aria-pressed",mode==="batch");
 }
 
-// ---- Playback (all panels advance together) -------------------------------------
+// ---- Progress --------------------------------------------------------------------
 
+function showProgress(text,frac){
+  $("status").hidden=false;$("statusText").textContent=text;
+  $("statusBar").style.width=Math.round(100*Math.max(0,Math.min(1,frac)))+"%";
+}
+function hideProgress(){clearTimeout(progressTimer);$("status").hidden=true}
+
+// ---- Single instance -------------------------------------------------------------
+
+function generate(){
+  stop();mode="single";batch=null;
+  const n=readN(),seed=readSeed();syncPoints(n);
+  const run=++runId,points=generatePoints(n,seed),hull=convexHull(points);
+  state={n,seed,points,hull,results:{},exact:null,computing:true};
+  playback=0;hideProgress();render();
+  const order=[...HEURISTICS,BY_ID.exact];
+  const tasks=order.map(a=>({id:a.id,weight:a.id==="exact"?heldKarpCostMs(n):(metricCostMs(a.id,n,hull.length)||metricCostMs("cheapest",n,hull.length)),status:"queued",start:()=>runner(a.id,points)}));
+  let frac=0;
+  progressTimer=setTimeout(()=>{if(run===runId&&state.computing)showProgress("Finding the exact optimum…",frac)},PROGRESS_DELAY_MS);
+  runTasks(tasks,{
+    isCancelled:()=>run!==runId,
+    onUpdate:task=>{
+      if(run!==runId)return;
+      let tot=0,done=0;
+      for(const t of tasks){const f=t.status==="done"?1:t.status==="running"&&t.progress?t.progress.done/Math.max(1,t.progress.total):0;tot+=t.weight;done+=t.weight*f}
+      frac=tot?done/tot:0;
+      if(!$("status").hidden)showProgress("Finding the exact optimum…",frac);
+      if(task.status!=="done")return;
+      // Steady-state runtime (R5): repeat fast runs until about 5 ms has elapsed.
+      const ms=task.activeMs>=5?task.activeMs:steadyMs(()=>drain(runner(task.id,points)));
+      if(task.id==="exact"){if(task.result)state.exact={...task.result,ms}}
+      else state.results[task.id]={...task.result,ms,length:routeLength(task.result.route,points)};
+    }
+  }).then(done=>{
+    if(!done||run!==runId)return;
+    hideProgress();state.computing=false;
+    const opt=state.exact?state.exact.length:NaN;
+    for(const id in state.results){const x=state.results[id];x.gap=(x.length-opt)/opt}
+    renderBoard();updatePicks(id=>state.results[id]?.length);render();play();
+  }).catch(err=>{console.error(err);if(run===runId){hideProgress();state.computing=false;render()}});
+}
+
+// ---- 100 seeds -------------------------------------------------------------------
+
+function* batchSteps(n,ids,seed0,total){
+  const instances=[];
+  for(let i=0;i<total;i++){
+    const pts=generatePoints(n,(seed0+i)>>>0);
+    const it=heldKarpSteps(pts);let r;
+    while(!(r=it.next()).done)yield{done:i+r.value.done/r.value.total,total,instances};
+    if(!r.value)continue;
+    const opt=r.value.length,gaps={};
+    for(const id of ids)gaps[id]=(routeLength(drain(runner(id,pts)).route,pts)-opt)/opt;
+    instances.push(gaps);
+    yield{done:i+1,total,instances};
+  }
+  return instances;
+}
+
+function runBatch(){
+  stop();
+  const n=readN(),seed0=readSeed();syncPoints(n);
+  const ids=HEURISTICS.map(a=>a.id);   // every algorithm always runs (R6)
+  const run=++runId;
+  mode="batch";batch={n,ids,total:BATCH_SIZE,done:0,agg:{},running:true};
+  if(!state||state.n!==n||state.seed!==seed0)generateQuiet(n,seed0);
+  showProgress(`0 of ${BATCH_SIZE} instances`,0);render();
+  const task={id:"batch",start:()=>batchSteps(n,ids,seed0,BATCH_SIZE)};
+  let lastPaint=0;
+  runTasks([task],{
+    isCancelled:()=>run!==runId,
+    onUpdate:t=>{
+      if(run!==runId||!t.progress)return;
+      const p=t.progress,count=p.instances.length;
+      showProgress(`${Math.floor(p.done)} of ${p.total} instances`,p.done/p.total);
+      if(count!==batch.done&&performance.now()-lastPaint>150){batch.done=count;batch.agg=aggregateGaps(p.instances);lastPaint=performance.now();render()}
+    }
+  }).then(done=>{
+    if(!done||run!==runId)return;
+    hideProgress();batch.running=false;batch.done=task.result.length;batch.agg=aggregateGaps(task.result);renderBoard();updatePicks(id=>batch.agg[id]?.avg);render();
+  }).catch(err=>{console.error(err);if(run===runId){hideProgress();batch.running=false;render()}});
+}
+
+// Draws the current seed's points on the canvas without a full run (batch backdrop).
+function generateQuiet(n,seed){
+  const points=generatePoints(n,seed);
+  state={n,seed,points,hull:convexHull(points),results:{},exact:null,computing:false};playback=0;
+}
+
+// ---- Replay ----------------------------------------------------------------------
+
+function stop(){playing=false;clearTimeout(timer);timer=null}
 function play(){
-  if(!state||playing||!maxSteps())return;
-  if(playback>=maxSteps())playback=0; // Play from the final tour replays from the hull
-  playing=true;$("playPause").textContent="Pause";tick()
+  const m=maxSteps();if(!m||playing)return;
+  if(playback>=m)playback=0;
+  playing=true;tick();
 }
 function tick(){
-  if(!playing||!state)return;
+  if(!playing)return;
   if(playback>=maxSteps()){stop();render();return}
-  playback++;render();
-  const speed=+$("speed").value;timer=setTimeout(tick,Math.max(8,210-speed*2));
+  playback++;render();timer=setTimeout(tick,STEP_MS);
 }
 
-// ---- Wiring -------------------------------------------------------------------
+// ---- Wiring ----------------------------------------------------------------------
 
-$("pointsRange").oninput=()=>{$("points").value=$("pointsRange").value;updateEstimate()};
-$("pointsRange").onchange=()=>calculate({auto:true});
-$("points").oninput=()=>updateEstimate();
-$("points").onchange=()=>calculate({auto:true});
-$("seed").onchange=()=>{updateEstimate();calculate({auto:true})};
-$("run").onclick=()=>calculate();
-$("random").onclick=()=>{$("seed").value=Math.floor(Math.random()*0xffffffff);updateEstimate();calculate()};
-$("runAnyway").onclick=()=>calculate({confirmed:true});
-$("cancelWarning").onclick=hideWarning;
-$("cancelRun").onclick=()=>cancelRun(true);
-$("selectAll").onclick=()=>setAllMetrics(true);
-$("selectNone").onclick=()=>setAllMetrics(false);
-$("display").onchange=render;
-$("displayOne").onchange=render;
-$("playPause").onclick=()=>playing?stop():play();
-$("step").onclick=()=>{stop();if(!state)calculate();else{playback=Math.min(playback+1,maxSteps());render()}};
-$("reset").onclick=()=>{stop();playback=0;render()};
+function syncPoints(n){$("points").value=n;$("pointsRange").value=n}
+function setLimit(){const L=limit();$("pointsRange").max=L;$("points").max=L;$("maxNote").textContent="max "+L}
+
+$("pointsRange").oninput=()=>{$("points").value=$("pointsRange").value};
+$("pointsRange").onchange=generate;
+$("points").onchange=generate;
+$("seed").onchange=generate;
+$("run").onclick=generate;
+$("random").onclick=()=>{$("seed").value=1+Math.floor(Math.random()*999999);generate()};
+$("showAll").onclick=()=>bulk("all");
+$("showNone").onclick=()=>bulk("none");
+$("showDefaults").onclick=()=>bulk("defaults");
+$("batch").onclick=()=>{if(!batch?.running)runBatch()};
+$("playPause").onclick=()=>{playing?(stop(),render()):play()};
 $("skip").onclick=()=>{stop();playback=maxSteps();render()};
 let resizeQueued=false;
-addEventListener("resize",()=>{if(resizeQueued)return;resizeQueued=true;requestAnimationFrame(()=>{resizeQueued=false;render()})});
+addEventListener("resize",()=>{if(resizeQueued)return;resizeQueued=true;requestAnimationFrame(()=>{resizeQueued=false;draw()})});
 
-buildMetricList();buildPanels();calibrate(TARGET_MS);updateEstimate();calculate({auto:true});
+buildBoard();calibrate(TARGET_MS);setLimit();generate();

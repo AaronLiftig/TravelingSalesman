@@ -2,7 +2,7 @@
 
 Wrap a set of points in a thin plastic bag and pump the air out. The film shrinks inward, catching on points one at a time until it rests against all of them. The order in which it touches them is a tour.
 
-This project asks how good that tour is. It simulates a vacuum-sealing film on the Euclidean Traveling Salesman Problem, alongside earlier geometric metrics that tried to capture the same suction effect, and measures every one against the exact optimum.
+This project asks how good that tour is. It simulates a vacuum-sealing film on the Euclidean Traveling Salesman Problem, alongside earlier geometric metrics that tried to capture the same suction effect, and measures every one against the exact optimum and three independent benchmark heuristics, including the textbook cheapest-insertion method.
 
 ## Live Demo
 
@@ -53,7 +53,7 @@ Mean gap from the exact optimum on uniform random points (300 seeds per size; 40
 | **Vacuum** | **0.37%** | **1.37%** | **2.07%** | **2.71%** |
 | Segment Distance | 0.48% | 2.06% | 3.73% | 5.66% |
 | Midpoint Distance / Trig-Adjusted | 1.69% | 4.71% | 7.58% | 9.82% |
-| Cheapest Insertion (yardstick) | 0.05% | 0.41% | 0.84% | 1.26% |
+| Cheapest Insertion (benchmark) | 0.05% | 0.41% | 0.84% | 1.26% |
 
 The vacuum is the closest any suction-based method comes to the optimum. It roughly halves the error of the earlier metrics, and its gap grows slowly with point count.
 
@@ -63,6 +63,7 @@ Reproduce these numbers, plus degeneracy and scaling checks, with:
 
 ```bash
 node tests/benchmark.js
+node tests/units.js
 ```
 
 ## Earlier Attempts to Capture the Suction
@@ -93,7 +94,7 @@ This turns out to be **algebraically identical** to Trig-Adjusted: the line dist
 
 The shortest distance from P to any point on segment AB. It treats the film as advancing along the whole edge at once, not just at its middle.
 
-### Cheapest Insertion (yardstick)
+### Cheapest Insertion (independent benchmark)
 
 The classic textbook rule, not derived from the suction picture: insert where the tour grows least.
 
@@ -105,25 +106,40 @@ It starts from the same hull, so it shows how close a hull-insertion method can 
 
 Each of these scores how close a point is to an edge. The vacuum asks a different question: how far must the film bow before it reaches the point? The vacuum answers with the angle APB, which accounts for where along the stretch the point sits as well as how far in it is.
 
+## Benchmarks
+
+The insertion methods above all run in O(n³). To judge whether they are useful, the page also runs three independent heuristics with the same or better time complexity:
+
+* **Cheapest Insertion**: the textbook insertion method described above, O(n³), from the same convex hull.
+
+* **2-opt**: a nearest-neighbour tour from the first point, then repeated 2-opt moves (reverse the stretch between two edges whenever that shortens the tour) until no move improves it. About O(n²) per pass.
+* **Savings** (Clarke–Wright): the depot is the point nearest the centroid; point pairs are linked in order of the distance saved by not returning to the depot between them, and the resulting chain is closed through the depot. O(n² log n). It does not use the convex hull.
+
 ## Using the Lab
 
-Choose a point count and seed, tick the methods to compare, and press **Generate & Solve**. Every selected method runs on the same points, each in its own panel next to the exact optimum, with a ranking by tour length. The Display menu narrows the view to the best method or a single one.
+The page shows one graph. Every method runs on the same points, and the lines are coloured by group: the proposed methods in warm shades from yellow to red-orange, the benchmarks in cool shades from cyan through blue to periwinkle (one shade per method, matching the short line sample next to its name in the scoreboard), and the exact optimum as a light dashed line. A one-line key under the graph names the groups (`proposed`, `benchmark`, `optimal`). By default the graph draws three tours: the exact optimum, the best benchmark and the best proposed method; those two rows are labelled `best benchmark` and `best proposed`.
 
-Playback shows the tour growing from the hull. In vacuum panels, a **violet arc** shows the film at the moment it touches each point.
+Beside the graph, the scoreboard has three sections: **Exact optimum** (Held–Karp) at the top, then **Proposed methods** (Segment Distance, Midpoint Distance, Trig-Adjusted, Vacuum) and **Independent benchmarks** (2-opt, Savings, Cheapest Insertion). Each row shows a checkbox, the time complexity, how far the tour is above the optimum and how much faster it ran than the exact solver, sorted shortest tour first within its section. The headline names the best proposed method.
 
-Runs up to 30 points animate automatically. Larger runs open on the final tour, and Play animates them on demand.
+* Hover any row (or focus it with the keyboard, or tap it) to draw that tour highlighted and dim the rest, even if it is not ticked. Moving off restores the view.
+* Each row has a **Show** checkbox, and **All**, **None** and **Defaults** above the scoreboard tick every row, untick every row, or return to the three default picks. Ticking only controls whether a tour is drawn; the row's numbers always stay. A row you tick stays drawn on later runs, and a row you untick stays hidden, even if it is a default pick.
+* Change the point count or seed, press **Random**, or press **Generate** to solve a new instance. The point count shows its limit (for example `max 22`).
+* **Play** / **Replay** animates the insertion methods growing from the convex hull on the shared graph; **Skip to end** jumps to the final tours. The benchmarks and the optimum are shown as final tours.
+* **Run 100 seeds** solves 100 instances at the current point count (the current seed and the 99 after it) with every method and the exact solver, with a progress bar. The scoreboard then shows each method's average and worst distance above the optimum and its wins (instances where it was shortest among the heuristics; ties count for every tied method), the headline compares the best proposed method with the best benchmark, and the default picks use the averages. **Generate** returns to the single-instance view.
+
+Runtimes are measured fairly: each heuristic (and the exact solver, when it is quicker than 5 ms) is run repeatedly until at least 5 ms has elapsed, after an untimed warm-up, and the best of three such measurements is divided by its number of repeats. Speed is shown to two significant figures, for example `3,500× faster`, or `N× slower` when a method is slower than exact.
 
 ## Measuring Against the Optimum
 
-Every run is compared with the exact optimum from the Held–Karp algorithm, reporting length, extra length, optimality gap, whether the tour matches the optimum, step count, and runtime:
+Every run is compared with the exact optimum from the Held–Karp algorithm:
 
 ```text
-gap = (method length − optimal length) / optimal length
+% off = (method length − optimal length) / optimal length
 ```
 
-Held–Karp grows exponentially, so it sets the point limit: at startup the page times it on the visitor's device and allows the largest point count it can solve in about 10 seconds alongside the selected methods. It also needs 2^(n−1)·(n−1)·9 bytes of memory (about 400 MB at 22 points), so memory usually binds first: typically 22 points on desktops and 21 on low-memory devices. The sidebar says which constraint applies.
+Held–Karp grows exponentially, so it sets the point limit: at startup the page times it on the visitor's device and allows the largest point count it can solve, together with every method, in about 10 seconds. It also needs 2^(n−1)·(n−1)·9 bytes of memory (about 400 MB at 22 points), so memory usually binds first: typically 22 points on desktops and 21 on low-memory devices.
 
-Computation runs in short time slices, so the page stays responsive. Runs longer than about a second show real progress, per method, and can be cancelled. Results are cached per point set, so toggling methods for the same seed reuses earlier work.
+Computation runs in short time slices, so the page stays responsive; runs longer than a moment show a progress bar on the graph.
 
 ## Project Structure
 
@@ -143,11 +159,16 @@ The application is split into small browser-native scripts, loaded in dependency
 │       ├── vacuum.js      # the vacuum-seal film
 │       ├── solver.js      # hull-insertion engine with an optional pick hook
 │       ├── exact.js       # Held–Karp exact solver (sets the point limit)
-│       ├── scheduler.js   # time-sliced runner, device calibration, estimates
-│       ├── renderer.js    # canvas drawing (tours, contact arcs)
-│       └── ui.js          # controls, panels, playback, statistics
+│       ├── twoopt.js      # 2-opt benchmark (nearest-neighbour start)
+│       ├── savings.js     # Clarke–Wright savings benchmark
+│       ├── format.js      # speed-up / % off formatting, 100-seed aggregation
+│       ├── palette.js     # line colours (shades per group)
+│       ├── scheduler.js   # time-sliced runner, calibration, runtime measurement
+│       ├── renderer.js    # the single canvas: all tours as overlays
+│       └── ui.js          # controls, scoreboard, headline, playback, 100 seeds
 ├── tests/
-│   └── benchmark.js       # node: gaps vs Held–Karp, degeneracy, scaling
+│   ├── benchmark.js       # node: gaps vs Held–Karp, degeneracy, scaling
+│   └── units.js           # node: formatting, benchmark tours, aggregation
 └── docs/
 ```
 
