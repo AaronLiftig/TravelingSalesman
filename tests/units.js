@@ -5,7 +5,7 @@
 const vm=require("vm"),fs=require("fs"),path=require("path"),assert=require("assert");
 for(const f of["geometry","generator","metrics","vacuum","solver","exact","twoopt","savings","format","palette"])
   vm.runInThisContext(fs.readFileSync(path.join(__dirname,"../assets/js",f+".js"),"utf8"),{filename:f+".js"});
-const g=vm.runInThisContext("({isShown,bulkChoice,PALETTE,PALETTE_BG,PALETTE_GROUPS,defaultPicks,formatSpeedup,formatGap,aggregateGaps,generatePoints,heldKarp,twoOpt,savings,nearestNeighbourTour,routeLength,rng})");
+const g=vm.runInThisContext("({isShown,bulkChoice,PALETTE,PALETTE_BG,PALETTE_GROUPS,defaultPicks,formatSpeedup,formatGap,aggregateGaps,generatePoints,heldKarp,twoOpt,savings,nearestNeighbourTour,routeLength,rng,solve,metrics,cross})");
 let failures=0;
 function check(name,fn){try{fn();console.log("ok   "+name)}catch(e){failures++;console.log("FAIL "+name+"\n     "+e.message)}}
 
@@ -33,6 +33,24 @@ for(let k=0;k<50;k++){
 }
 console.log(`     (${cases} instances; 2-opt strictly improved on NN in ${twoBetterThanNN})`);
 check("small inputs (3–5 points) give valid tours",()=>{for(let n=3;n<=5;n++){const p=g.generatePoints(n,7);assert(valid(g.twoOpt(p).route,n));assert(valid(g.savings(p).route,n))}});
+
+check("vacuum preserves the uncrossed tour on the rescaled audit example", () => {
+  const points = g.generatePoints(8, 200);
+  const original = g.solve(points, g.metrics.vacuum);
+  const scaled = points.map(({x, y}) => ({x: x * 1e-7, y: y * 1e-7}));
+  const {route, steps} = g.solve(scaled, g.metrics.vacuum);
+  assert.deepStrictEqual(route, original.route);
+  assert(valid(route, scaled.length));
+  assert(!steps.some(step => step.fallback));
+  for (let i = 0; i < route.length; i++) {
+    const a = scaled[route[i]], b = scaled[route[(i + 1) % route.length]];
+    for (let j = i + 2; j < route.length; j++) {
+      if (i === 0 && j === route.length - 1) continue;
+      const c = scaled[route[j]], d = scaled[route[(j + 1) % route.length]];
+      assert(!(g.cross(a, b, c) * g.cross(a, b, d) < 0 && g.cross(c, d, a) * g.cross(c, d, b) < 0));
+    }
+  }
+});
 
 // ---- R13: aggregation ------------------------------------------------------------
 check("aggregateGaps: average, worst, ties count as wins",()=>{

@@ -1,7 +1,7 @@
 // 2-opt benchmark: a nearest-neighbour tour from point 0, then 2-opt moves
 // (reverse the stretch between two edges when that shortens the tour) until no
-// improving move remains. Roughly O(n²) per pass; the standard strong, cheap
-// heuristic, used as a yardstick for the insertion methods.
+// improving move remains. A pass tests O(n²) pairs and reverses a segment for
+// every accepted move.
 
 function nearestNeighbourTour(points){
   const n=points.length;if(!n)return[];

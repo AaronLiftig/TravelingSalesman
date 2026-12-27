@@ -2,7 +2,7 @@
 
 Wrap a set of points in a thin plastic bag and pump the air out. The film shrinks inward, catching on points one at a time until it rests against all of them. The order in which it touches them is a tour.
 
-This project asks how good that tour is. It simulates a vacuum-sealing film on the Euclidean Traveling Salesman Problem, alongside earlier geometric metrics that tried to capture the same suction effect, and measures every one against the exact optimum and three independent benchmark heuristics, including the textbook cheapest-insertion method.
+This project asks how good that tour is. It uses a geometric heuristic inspired by vacuum sealing for the Euclidean Traveling Salesman Problem. The lab measures it and the earlier suction-inspired metrics against the exact optimum and three independent benchmark heuristics, including textbook cheapest insertion.
 
 ## Live Demo
 
@@ -26,23 +26,23 @@ What decides *which* point the film reaches first is how much each stretch bows 
 touch first: the widest ∠APB, over every stretch AB and free point P
 ```
 
-The angle is computed with an inverse trigonometric function (`atan2`), which makes the rule scale-free: a short gap between two nearby points can only bow as far as its length allows, so it cannot push a thin finger out to a distant point. Every point on a stretch's inner side is eventually reached, so the film never gets stuck.
+The angle is computed with `atan2`. A common change of coordinate scale preserves the geometric angle. The implementation normalizes coordinates before applying its contact tolerances. When the picker rejects every contact, the solver uses the cheapest-insertion fallback.
 
 ### Why tension is left out
 
-A real film under uniform tension obeys the Young–Laplace law: every free stretch has the *same radius* R. A stretch of length L then bows in by only about L²/8R, so stretches between nearby points stay almost straight while long stretches swing deep. In practice that made spans between near points far too stiff. Points beside short stretches could only be reached when a stretch lost equilibrium and "snapped through", and physics does not say where a snapping film lands. That version averaged 8.6% above optimal at 16 points, with snap-throughs causing most of the error. Dropping tension removes both problems.
+In a planar constant-pressure, constant-tension model, the [Young–Laplace relation](https://ocw.mit.edu/courses/18-357-interfacial-phenomena-fall-2010/04759cfc15c79928ca9f72a18b3864dd_MIT18_357F10_lec_all.pdf) gives constant curvature on the free spans. With radius R and a short chord of length L, the sag is about L²/8R. An earlier experimental implementation of this rule had difficulty admitting points next to short spans. The current heuristic uses proportionally scaled arcs instead.
 
 ### Why the bowing is proportional
 
-Another tension-free option lets every stretch sag the same absolute *depth*. It averaged 4.0% above optimal at 16 points, but it also produced unrealistic shapes: a tiny gap could sag as deep as a long stretch, extruding a thin finger to a far point (in 12% of runs, versus under 1% for proportional bowing). Proportional bowing is both more accurate and closer to how suction looks.
+An earlier experimental option gave every stretch the same absolute sag. That can make a short stretch bow as far as a long one. The current benchmark covers the implemented metrics below.
 
 ### Modelling choices
 
-* The film cannot pass through itself: a contact that would cross the tour is skipped, and that stretch moves on to its next point.
+* Candidate contacts that would create a proper crossing are skipped. Overlapping or touching collinear edges are possible on degenerate inputs.
 * A point duplicating a pin, or lying on a stretch between its pins, is touched immediately.
 * Exact ties on one stretch insert together, in order along the arc; ties across stretches go to the lowest edge index.
 * A stretch with no free point on its inner side rests against the rest of the film.
-* If no contact is possible anywhere, the round falls back to cheapest insertion (this never happened in testing).
+* If the picker finds no admissible contact, the round falls back to cheapest insertion. That path prioritizes completing the tour.
 
 ## What the Comparison Shows
 
@@ -55,9 +55,9 @@ Mean gap from the exact optimum on uniform random points (300 seeds per size; 40
 | Midpoint Distance / Trig-Adjusted | 1.69% | 4.71% | 7.58% | 9.82% |
 | Cheapest Insertion (benchmark) | 0.05% | 0.41% | 0.84% | 1.26% |
 
-The vacuum is the closest any suction-based method comes to the optimum. It roughly halves the error of the earlier metrics, and its gap grows slowly with point count.
+Vacuum had the lowest mean gap of the tested suction-inspired methods at all four sizes. Cheapest insertion had a smaller mean gap than vacuum at every tested size.
 
-**Vacuum tours never cross themselves.** The earlier metrics produce self-crossing tours in 14–27% of runs at n = 16; the film, by construction, cannot.
+The benchmark observed zero proper crossings and no fallback insertions for vacuum. The other suction-inspired metrics produced proper crossings in 6–27% of the 300 runs at n = 16. The regression suite also checks the rescaled eight-point instance from the audit.
 
 Reproduce these numbers, plus degeneracy and scaling checks, with:
 
@@ -108,11 +108,11 @@ Each of these scores how close a point is to an edge. The vacuum asks a differen
 
 ## Benchmarks
 
-The insertion methods above all run in O(n³). To judge whether they are useful, the page also runs three independent heuristics with the same or better time complexity:
+The simple insertion metrics use a cubic-time edge-by-point scan overall on inputs without large tied groups. Vacuum can reject a contact and rescan the remaining candidates for that stretch. Counting those rescans gives a conservative O(n⁴) time bound. The benchmark reports observed scaling separately. The page also runs three independent heuristics:
 
 * **Cheapest Insertion**: the textbook insertion method described above, O(n³), from the same convex hull.
 
-* **2-opt**: a nearest-neighbour tour from the first point, then repeated 2-opt moves (reverse the stretch between two edges whenever that shortens the tour) until no move improves it. About O(n²) per pass.
+* **2-opt**: a nearest-neighbour tour from the first point, then repeated 2-opt moves until no move improves it by more than the numerical tolerance. Each pass checks O(n²) edge pairs. It also reverses a segment for each accepted move, and the number of passes depends on the input.
 * **Savings** (Clarke–Wright): the depot is the point nearest the centroid; point pairs are linked in order of the distance saved by not returning to the depot between them, and the resulting chain is closed through the depot. O(n² log n). It does not use the convex hull.
 
 ## Using the Lab

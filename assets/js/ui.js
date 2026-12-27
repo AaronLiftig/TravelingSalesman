@@ -11,12 +11,12 @@ const GROUPS=[{tag:"Exact",title:"Exact optimum"},{tag:"Proposed",title:"Propose
 const ALGOS=[
   {id:"exact",   name:"Held–Karp",          tag:"Exact",     dashed:true,complexity:"O(n²·2ⁿ)"},
   {id:"cheapest",name:"Cheapest Insertion", tag:"Benchmark", complexity:"O(n³)"},
-  {id:"twoopt",  name:"2-opt",              tag:"Benchmark", complexity:"O(n²)/pass"},
+  {id:"twoopt",  name:"2-opt",              tag:"Benchmark", complexity:"O(n²) checks/pass"},
   {id:"savings", name:"Savings",            tag:"Benchmark", complexity:"O(n² log n)"},
   {id:"segment", name:"Segment Distance",   tag:"Proposed",      complexity:"O(n³)"},
   {id:"midpoint",name:"Midpoint Distance",  tag:"Proposed",      complexity:"O(n³)"},
   {id:"trig",    name:"Trig-Adjusted",      tag:"Proposed",      complexity:"O(n³)"},
-  {id:"vacuum",  name:"Vacuum",             tag:"Proposed",      complexity:"O(n³)"},
+  {id:"vacuum",  name:"Vacuum",             tag:"Proposed",      complexity:"O(n⁴) bound"},
 ].map(a=>({...a,color:PALETTE[a.id]}));
 const BY_ID=Object.fromEntries(ALGOS.map(a=>[a.id,a]));
 const HEURISTICS=ALGOS.filter(a=>a.id!=="exact");

@@ -18,26 +18,40 @@
 // stretch at the widest angle APB. The rule is scale-free, so a short gap can
 // only bow as far as its length allows and cannot push a thin finger out to a
 // distant point. (Bowing by an equal absolute depth instead did exactly that.)
-// Every point on a stretch's inner side is eventually reached, so the film never
-// needs to snap through.
+// Candidate contacts are chosen by angle, with no snap-through in this model.
 //
 // Shared rules (modelling choices):
-//   • The film cannot pass through itself: a contact that would cross the tour
-//     is skipped, and that stretch continues to the next point.
+//   • A candidate contact that would properly cross a tour edge is skipped.
 //   • A free point duplicating a pin, or lying on a stretch between its pins, is
 //     touched immediately.
 //   • Exact ties on one stretch insert together, in order along the arc; ties
 //     across stretches go to the lowest edge index, as in the other metrics.
 //   • A stretch with no free point on its inner side rests against the film.
-//   • If no contact is possible anywhere, the solver falls back to cheapest
-//     insertion (this did not occur in testing).
+//   • If all contacts are rejected, the solver falls back to cheapest insertion.
 // New stretches start fresh from their pins, so a contact can come "earlier"
 // than the previous one; it simply happens next.
 
 const VAC_EPS=1e-12;
 const VAC_TIE=1e-9;
 
-function vacCross(A,B,P){return(B.x-A.x)*(P.y-A.y)-(B.y-A.y)*(P.x-A.x)}
+// Preserve the scale of the tolerance independently of input coordinate units.
+function vacNormalize(points) {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const {x, y} of points) {
+    minX = Math.min(minX, x);
+    minY = Math.min(minY, y);
+    maxX = Math.max(maxX, x);
+    maxY = Math.max(maxY, y);
+  }
+  const span = Math.max(maxX - minX, maxY - minY) || 1;
+  return points.map(({x, y}) => ({x: (x - minX) / span, y: (y - minY) / span}));
+}
+
+function vacProperCross(A, B, U, V) {
+  const a = Math.sign(cross(A, B, U)), b = Math.sign(cross(A, B, V));
+  const u = Math.sign(cross(U, V, A)), v = Math.sign(cross(U, V, B));
+  return a * b < 0 && u * v < 0;
+}
 
 // Priority of an inner point (larger = touched sooner). h = distance to line AB > 0.
 const VAC_MODELS={
@@ -58,9 +72,12 @@ function vacClear(points,route,edge,chain){
     for(let k=0;k+1<seq.length;k++){
       const s=seq[k],t=seq[k+1];
       if(s===u||s===v||t===u||t===v)continue;
-      const S=points[s],T=points[t];
-      const d1=vacCross(S,T,U),d2=vacCross(S,T,V),d3=vacCross(U,V,S),d4=vacCross(U,V,T);
-      if(((d1>VAC_EPS&&d2<-VAC_EPS)||(d1<-VAC_EPS&&d2>VAC_EPS))&&((d3>VAC_EPS&&d4<-VAC_EPS)||(d3<-VAC_EPS&&d4>VAC_EPS)))return false;
+      if(vacProperCross(points[s],points[t],U,V))return false;
+    }
+  }
+  for (let i = 0; i + 1 < seq.length; i++) {
+    for (let j = i + 2; j + 1 < seq.length; j++) {
+      if (vacProperCross(points[seq[i]], points[seq[i + 1]], points[seq[j]], points[seq[j + 1]])) return false;
     }
   }
   return true;
@@ -72,7 +89,7 @@ function vacClassify(points,A,B,L,P,prio){
   const ap=Math.hypot(P.x-A.x,P.y-A.y),pb=Math.hypot(B.x-P.x,B.y-P.y);
   if(ap<=VAC_EPS||pb<=VAC_EPS)return{cls:2,pr:-Math.min(ap,pb)};
   if(L<=VAC_EPS)return null;
-  const h=vacCross(A,B,P)/L;
+  const h=cross(A,B,P)/L;
   if(h>VAC_EPS)return{cls:1,pr:prio(A,B,P,L,h,ap,pb)};
   const dot=(A.x-P.x)*(B.x-P.x)+(A.y-P.y)*(B.y-P.y);
   if(h>=-VAC_EPS&&dot<0)return{cls:2,pr:-ap};
@@ -101,6 +118,7 @@ function makeVacuumMetric({id,name,model,formula,description,defaultOff=false}){
   const prio=VAC_MODELS[model];
   return{
     id,name,formula,description,defaultOff,vacuum:true,model,usesMidpoint:false,
+    init: vacNormalize,
     // Stateless score for solvers without pick support (lower = sooner); always
     // finite. The full method (self-contact, ties) runs through pick().
     score(P,A,B){
@@ -108,13 +126,13 @@ function makeVacuumMetric({id,name,model,formula,description,defaultOff=false}){
       if(!c)return 1e6+Math.hypot(P.x-(A.x+B.x)/2,P.y-(A.y+B.y)/2);
       return c.cls===2?-1e6:-c.pr;
     },
-    pick({points,route,remaining}){
+    pick({route,remaining,state: points}){
       const events=[],blocked=new Map();
       for(let e=0;e<route.length;e++)events.push(vacEdgeBest(points,route,remaining,e,null,prio));
       for(;;){
         let ev=null;for(const x of events)if(x&&(!ev||vacSooner(x,ev)))ev=x;
         if(!ev)return null;                                   // nothing reachable → solver falls back
-        if(ev.cls===1&&!vacClear(points,route,ev.edge,[ev.p])){
+        if(!vacClear(points,route,ev.edge,[ev.p])){
           let set=blocked.get(ev.edge);if(!set)blocked.set(ev.edge,set=new Set());
           set.add(ev.p);events[ev.edge]=vacEdgeBest(points,route,remaining,ev.edge,set,prio);continue;
         }

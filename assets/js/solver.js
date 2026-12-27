@@ -16,7 +16,8 @@
 //
 // Written as a generator that yields after every round so the UI can run several
 // metrics in time slices, show real progress and stay responsive. Each round is
-// O(edges × remaining points), so a full solve stays O(n³).
+// O(edges × remaining points) for the base scan. Metric-specific pickers can
+// spend additional work rejecting and reselecting candidates.
 
 function cheapestInsertionScore(P,A,B){
   return Math.hypot(A.x-P.x,A.y-P.y)+Math.hypot(P.x-B.x,P.y-B.y)-Math.hypot(A.x-B.x,A.y-B.y);
